@@ -1,8 +1,4 @@
-import dotenv from 'dotenv';
-
-if (process.env.NODE_ENV !== 'production') {
-  dotenv.config();
-}
+import './config/env.js';
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
