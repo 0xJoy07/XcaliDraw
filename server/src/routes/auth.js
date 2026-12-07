@@ -1,11 +1,11 @@
+import { prisma } from '../lib/prisma.js';
+import bcrypt from 'bcryptjs';
 import express from 'express';
 import jwt from 'jsonwebtoken';
 import passport from 'passport';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { requireAuth } from '../middleware/requireAuth.js';
-import { User } from '../models/User.js';
-import { RefreshToken } from '../models/RefreshToken.js';
 import {
   generateAccessToken,
   generateRefreshToken,
@@ -13,8 +13,6 @@ import {
   persistRefreshToken,
 } from '../utils/tokens.js';
 import crypto from 'crypto';
-import { PasswordResetToken } from '../models/PasswordResetToken.js';
-import { BlacklistedToken } from '../models/BlacklistedToken.js';
 import { sendMail } from '../lib/mailer.js';
 import { passwordResetEmail } from '../emails/passwordReset.js';
 import { requireEnv } from '../utils/env.js';
@@ -70,10 +68,10 @@ const resetPasswordSchema = z.object({
 });
 
 const sanitizeUser = (user) => ({
-  id: user._id.toString(),
+  id: user.id.toString(),
   email: user.email,
-  name: user.name,
-  avatarUrl: user.avatarUrl,
+  name: user.name ?? undefined,
+  avatarUrl: user.avatarUrl ?? undefined,
   authProvider: user.authProvider,
 });
 
@@ -89,16 +87,16 @@ const validate = (schema) => (req, res, next) => {
 };
 
 const issueTokens = async (res, user) => {
-  const accessToken = generateAccessToken(user._id);
-  const refreshToken = generateRefreshToken(user._id);
-  await persistRefreshToken(user._id, refreshToken);
+  const accessToken = generateAccessToken(user.id);
+  const refreshToken = generateRefreshToken(user.id);
+  await persistRefreshToken(user.id, refreshToken);
   res.cookie(refreshCookieName, refreshToken, refreshCookieOptions);
   return accessToken;
 };
 
 const issueOauthToken = (user) => {
   return jwt.sign(
-    { userId: user._id.toString(), type: 'oauth' },
+    { userId: user.id.toString(), type: 'oauth' },
     process.env.JWT_ACCESS_SECRET,
     { expiresIn: '5m' }
   );
@@ -106,18 +104,18 @@ const issueOauthToken = (user) => {
 
 router.post('/register', authLimiter, validate(registerSchema), async (req, res, next) => {
   try {
-    const existing = await User.exists({ email: req.body.email });
+    const existing = await prisma.user.findUnique({ where: { email: req.body.email }, select: { id: true } });
     if (existing) {
       res.status(409).json({ message: 'An account with this email already exists' });
       return;
     }
 
-    const user = await User.create({
+    const user = await prisma.user.create({ data: {
       email: req.body.email,
-      password: req.body.password,
+      password: await bcrypt.hash(req.body.password, 12),
       name: req.body.name,
       authProvider: 'local',
-    });
+    } });
     const accessToken = await issueTokens(res, user);
 
     res.status(201).json({ accessToken, user: sanitizeUser(user) });
@@ -128,8 +126,8 @@ router.post('/register', authLimiter, validate(registerSchema), async (req, res,
 
 router.post('/login', authLimiter, validate(loginSchema), async (req, res, next) => {
   try {
-    const user = await User.findOne({ email: req.body.email }).select('+password');
-    if (!user || !user.password || !(await user.comparePassword(req.body.password))) {
+    const user = await prisma.user.findUnique({ where: { email: req.body.email } });
+    if (!user || !user.password || !(await bcrypt.compare(req.body.password, user.password))) {
       res.status(401).json({ message: 'Invalid email or password' });
       return;
     }
@@ -148,9 +146,9 @@ router.post('/logout', async (req, res, next) => {
     
     if (token) {
       const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
-      await BlacklistedToken.create({ tokenHash }).catch((err) => {
+      await prisma.blacklistedToken.create({ data: { tokenHash } }).catch((err) => {
         // ignore dupe key if token was already blacklisted
-        if (err.code !== 11000) throw err;
+        if (err.code !== 'P2002') throw err;
       });
     }
 
@@ -179,14 +177,14 @@ router.post('/refresh', async (req, res, next) => {
     }
 
     const oldHash = hashRefreshToken(refreshToken);
-    let storedToken = await RefreshToken.findOneAndUpdate(
-      { tokenHash: oldHash, user: decoded.userId, revokedAt: { $exists: false } },
-      { $set: { revokedAt: new Date() } },
-      { new: true }
-    );
+    const claimed = await prisma.refreshToken.updateManyAndReturn({
+      where: { tokenHash: oldHash, user: decoded.userId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    const storedToken = claimed[0];
 
     if (!storedToken) {
-      const existingRevoked = await RefreshToken.findOne({ tokenHash: oldHash, user: decoded.userId });
+      const existingRevoked = await prisma.refreshToken.findFirst({ where: { tokenHash: oldHash, user: decoded.userId } });
       
       if (!existingRevoked || existingRevoked.expiresAt <= new Date()) {
         res.clearCookie(refreshCookieName, refreshCookieOptions);
@@ -202,14 +200,14 @@ router.post('/refresh', async (req, res, next) => {
         return;
       }
 
-      const user = await User.findById(decoded.userId);
+      const user = await prisma.user.findUnique({ where: { id: decoded.userId } });
       if (!user) {
         res.clearCookie(refreshCookieName, refreshCookieOptions);
         res.status(401).json({ message: 'User no longer exists' });
         return;
       }
 
-      res.json({ accessToken: generateAccessToken(user._id), user: sanitizeUser(user) });
+      res.json({ accessToken: generateAccessToken(user.id), user: sanitizeUser(user) });
       return;
     }
 
@@ -219,21 +217,20 @@ router.post('/refresh', async (req, res, next) => {
       return;
     }
 
-    const user = await User.findById(decoded.userId);
+    const user = await prisma.user.findUnique({ where: { id: decoded.userId } });
     if (!user) {
       res.clearCookie(refreshCookieName, refreshCookieOptions);
       res.status(401).json({ message: 'User no longer exists' });
       return;
     }
 
-    const newRefreshToken = generateRefreshToken(user._id);
-    const newHash = await persistRefreshToken(user._id, newRefreshToken);
+    const newRefreshToken = generateRefreshToken(user.id);
+    const newHash = await persistRefreshToken(user.id, newRefreshToken);
     
-    storedToken.replacedByTokenHash = newHash;
-    await storedToken.save();
+    await prisma.refreshToken.update({ where: { id: storedToken.id }, data: { replacedByTokenHash: newHash } });
 
     res.cookie(refreshCookieName, newRefreshToken, refreshCookieOptions);
-    res.json({ accessToken: generateAccessToken(user._id), user: sanitizeUser(user) });
+    res.json({ accessToken: generateAccessToken(user.id), user: sanitizeUser(user) });
   } catch (error) {
     next(error);
   }
@@ -241,7 +238,7 @@ router.post('/refresh', async (req, res, next) => {
 
 router.get('/me', requireAuth, async (req, res, next) => {
   try {
-    const user = await User.findById(req.user.userId);
+    const user = await prisma.user.findUnique({ where: { id: req.user.userId } });
     if (!user) {
       res.status(404).json({ message: 'User not found' });
       return;
@@ -268,7 +265,7 @@ router.post('/oauth-exchange', async (req, res, next) => {
       return res.status(401).json({ message: 'Invalid or expired token' });
     }
 
-    const user = await User.findById(decoded.userId);
+    const user = await prisma.user.findUnique({ where: { id: decoded.userId } });
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
@@ -328,25 +325,24 @@ router.post('/forgot-password', forgotPasswordLimiter, validate(forgotPasswordSc
     // don't leak user existence
     const successMessage = "If an account exists for that email, we've sent a reset link.";
 
-    const user = await User.findOne({ email });
+    const user = await prisma.user.findUnique({ where: { email } });
     if (!user) {
       return res.status(200).json({ message: successMessage });
     }
 
     // clear existing reset tokens for this user
-    await PasswordResetToken.updateMany(
-      { user: user._id, used: false },
-      { $set: { used: true } }
-    );
+    await prisma.passwordResetToken.updateMany({
+      where: { user: user.id, used: false }, data: { used: true },
+    });
 
     const rawToken = crypto.randomBytes(32).toString('hex');
     const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
 
-    await PasswordResetToken.create({
-      user: user._id,
+    await prisma.passwordResetToken.create({ data: {
+      user: user.id,
       tokenHash,
       expiresAt: new Date(Date.now() + 15 * 60 * 1000), // 15 mins
-    });
+    } });
 
     const resetLink = `${process.env.CLIENT_URL}/reset-password?token=${rawToken}`;
     
@@ -374,28 +370,26 @@ router.post('/reset-password', validate(resetPasswordSchema), async (req, res, n
     const { token, newPassword } = req.body;
     const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
 
-    const resetToken = await PasswordResetToken.findOne({
+    const resetToken = await prisma.passwordResetToken.findFirst({ where: {
       tokenHash,
       used: false,
-      expiresAt: { $gt: new Date() },
-    });
+      expiresAt: { gt: new Date() },
+    } });
 
     if (!resetToken) {
       return res.status(400).json({ message: 'This link is invalid or has expired. Request a new one.' });
     }
 
-    const user = await User.findById(resetToken.user);
+    const user = await prisma.user.findUnique({ where: { id: resetToken.user } });
     if (!user) {
       return res.status(400).json({ message: 'This link is invalid or has expired. Request a new one.' });
     }
 
-    user.password = newPassword; // Mongoose middleware handles bcrypt hashing
-    await user.save();
-
-    resetToken.used = true;
-    await resetToken.save();
-
-    await RefreshToken.deleteMany({ user: user._id });
+    await prisma.$transaction([
+      prisma.user.update({ where: { id: user.id }, data: { password: await bcrypt.hash(newPassword, 12) } }),
+      prisma.passwordResetToken.update({ where: { id: resetToken.id }, data: { used: true } }),
+      prisma.refreshToken.deleteMany({ where: { user: user.id } }),
+    ]);
 
     res.status(200).json({ message: 'Password has been successfully reset.' });
   } catch (error) {

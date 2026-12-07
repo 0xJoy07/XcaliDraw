@@ -6,3 +6,7 @@ server/.env
 node_modules
 productions
 .agents
+# Private database exports and local Neon credentials
+server/migration-data/
+.env
+.env.local

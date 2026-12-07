@@ -3,18 +3,14 @@ import type { MutableRefObject } from 'react';
 import { updateCanvas } from '../lib/canvasApi';
 import { useElementsStore } from '../store/elementsStore';
 import type { AppState } from '../store/elementsStore';
-import type { Element } from '../types/element';
+import { mergePatch, type PendingPatch } from '../lib/autosave';
 
 type AuthenticatedFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 type SaveStatus = 'idle' | 'saving' | 'saved' | 'failed';
 
-interface PendingPatch {
-  elements?: Element[];
-  appState?: Partial<AppState>;
-}
-
-const ELEMENT_SAVE_DELAY = 1800;
-const APP_STATE_SAVE_DELAY = 900;
+const ELEMENT_SAVE_DELAY = 500;
+const APP_STATE_SAVE_DELAY = 400;
+const MAX_SAVE_DELAY = 2000;
 const RETRY_DELAY = 5000;
 
 const draftKey = (canvasId: string) => `xcalidraw-draft:${canvasId}`;
@@ -30,14 +26,6 @@ const appStateSignature = (appState: AppState) => {
   return `${persisted.scrollX}:${persisted.scrollY}:${persisted.zoom}`;
 };
 
-const mergePatch = (current: PendingPatch | null, next: PendingPatch): PendingPatch => ({
-  elements: next.elements ?? current?.elements,
-  appState: {
-    ...(current?.appState || {}),
-    ...(next.appState || {}),
-  },
-});
-
 export const useCanvasAutosave = (
   canvasId: string | undefined,
   enabled: boolean,
@@ -46,6 +34,7 @@ export const useCanvasAutosave = (
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
   const saveTimerRef = useRef<number | null>(null);
   const retryTimerRef = useRef<number | null>(null);
+  const maxSaveTimerRef = useRef<number | null>(null);
   const pendingPatchRef = useRef<PendingPatch | null>(null);
   const savingRef = useRef(false);
   const statusRef = useRef<SaveStatus>('idle');
@@ -70,15 +59,23 @@ export const useCanvasAutosave = (
 
     const cacheDraft = () => {
       const state = useElementsStore.getState();
-      localStorage.setItem(draftKey(canvasId), JSON.stringify({
+      try {
+        localStorage.setItem(draftKey(canvasId), JSON.stringify({
         elements: state.elements,
         appState: persistedAppState(state.appState),
         updatedAt: new Date().toISOString(),
-      }));
+        }));
+      } catch {
+        // Large image drafts can exceed browser storage; keep the network retry alive.
+        console.warn('Could not cache canvas draft locally; cloud save will still be retried.');
+      }
     };
 
     const flush = async () => {
       if (savingRef.current || !pendingPatchRef.current) return;
+      clearTimer(saveTimerRef);
+      clearTimer(maxSaveTimerRef);
+      clearTimer(retryTimerRef);
 
       const patch = pendingPatchRef.current;
       pendingPatchRef.current = null;
@@ -87,10 +84,12 @@ export const useCanvasAutosave = (
 
       try {
         await updateCanvas(authenticatedFetch, canvasId, patch);
-        localStorage.removeItem(draftKey(canvasId));
-        setStatus('saved');
+        if (!pendingPatchRef.current) {
+          try { localStorage.removeItem(draftKey(canvasId)); } catch { /* Cloud save succeeded. */ }
+          setStatus('saved');
+        }
       } catch {
-        pendingPatchRef.current = mergePatch(pendingPatchRef.current, patch);
+        pendingPatchRef.current = mergePatch(patch, pendingPatchRef.current || {});
         cacheDraft();
         setStatus('failed');
         clearTimer(retryTimerRef);
@@ -99,7 +98,7 @@ export const useCanvasAutosave = (
         savingRef.current = false;
         if (pendingPatchRef.current && statusRef.current !== 'failed') {
           clearTimer(saveTimerRef);
-          saveTimerRef.current = window.setTimeout(flush, ELEMENT_SAVE_DELAY);
+          saveTimerRef.current = window.setTimeout(flush, 0);
         }
       }
     };
@@ -110,6 +109,9 @@ export const useCanvasAutosave = (
       pendingPatchRef.current = mergePatch(pendingPatchRef.current, patch);
       clearTimer(saveTimerRef);
       saveTimerRef.current = window.setTimeout(flush, delay);
+      if (maxSaveTimerRef.current === null) {
+        maxSaveTimerRef.current = window.setTimeout(flush, MAX_SAVE_DELAY);
+      }
       if (statusRef.current !== 'failed') setStatus('saving');
     };
 
@@ -137,6 +139,7 @@ export const useCanvasAutosave = (
       unsubscribe();
       clearTimer(saveTimerRef);
       clearTimer(retryTimerRef);
+      clearTimer(maxSaveTimerRef);
     };
   }, [authenticatedFetch, canvasId, enabled]);
 

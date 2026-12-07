@@ -1,0 +1,98 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum AuthProvider {
+  local
+  google
+  github
+}
+
+enum CanvasRole {
+  viewer
+  editor
+}
+
+model User {
+  id String @id @default(dbgenerated("substr(replace(gen_random_uuid()::text, '-', ''), 1, 24)")) @db.VarChar(24)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+  email String @unique
+  password String?
+  name String?
+  avatarUrl String?
+  authProvider AuthProvider @default(local)
+  providerId String?
+  canvases Canvas[]
+  collaborations CanvasCollaborator[]
+  refreshTokens RefreshToken[]
+  passwordResetTokens PasswordResetToken[]
+  @@index([authProvider, providerId])
+}
+
+model Canvas {
+  id String @id @default(dbgenerated("substr(replace(gen_random_uuid()::text, '-', ''), 1, 24)")) @db.VarChar(24)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+  userId String @db.VarChar(24)
+  owner User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title String @default("Untitled sketch")
+  elements Json @default("[]")
+  appState Json @default("{}")
+  isPublic Boolean @default(false)
+  publicRole CanvasRole?
+  shareToken String? @unique
+  collaborators CanvasCollaborator[]
+  @@index([userId, updatedAt(sort: Desc)])
+}
+
+model CanvasCollaborator {
+  id String @id @default(dbgenerated("substr(replace(gen_random_uuid()::text, '-', ''), 1, 24)")) @db.VarChar(24)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+  canvasId String @db.VarChar(24)
+  userId String @db.VarChar(24)
+  canvas Canvas @relation(fields: [canvasId], references: [id], onDelete: Cascade)
+  member User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role CanvasRole @default(viewer)
+  @@unique([canvasId, userId])
+  @@index([userId])
+}
+
+model RefreshToken {
+  id String @id @default(dbgenerated("substr(replace(gen_random_uuid()::text, '-', ''), 1, 24)")) @db.VarChar(24)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+  user String @db.VarChar(24)
+  account User @relation(fields: [user], references: [id], onDelete: Cascade)
+  tokenHash String @unique
+  expiresAt DateTime @db.Timestamptz(3)
+  revokedAt DateTime? @db.Timestamptz(3)
+  replacedByTokenHash String?
+  @@index([user])
+  @@index([expiresAt])
+}
+
+model PasswordResetToken {
+  id String @id @default(dbgenerated("substr(replace(gen_random_uuid()::text, '-', ''), 1, 24)")) @db.VarChar(24)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+  user String @db.VarChar(24)
+  account User @relation(fields: [user], references: [id], onDelete: Cascade)
+  tokenHash String @unique
+  expiresAt DateTime @db.Timestamptz(3)
+  used Boolean @default(false)
+  @@index([user])
+  @@index([expiresAt])
+}
+
+model BlacklistedToken {
+  id String @id @default(dbgenerated("substr(replace(gen_random_uuid()::text, '-', ''), 1, 24)")) @db.VarChar(24)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  tokenHash String @unique
+  @@index([createdAt])
+}

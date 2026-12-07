@@ -2,34 +2,37 @@ import passport from 'passport';
 import { Strategy as GoogleStrategy } from 'passport-google-oauth20';
 import { Strategy as GitHubStrategy } from 'passport-github2';
 import { requireEnv } from '../utils/env.js';
-import { User } from '../models/User.js';
+import { prisma } from '../lib/prisma.js';
 
 const upsertOAuthUser = async ({ provider, providerId, email, name, avatarUrl }) => {
   if (!email) {
     throw new Error(`${provider} account did not provide an email address`);
   }
 
-  const normalizedEmail = email.toLowerCase();
-  const existingByProvider = await User.findOne({ authProvider: provider, providerId });
+  const normalizedEmail = email.trim().toLowerCase();
+  const existingByProvider = await prisma.user.findFirst({ where: { authProvider: provider, providerId } });
   if (existingByProvider) return existingByProvider;
 
-  const existingByEmail = await User.findOne({ email: normalizedEmail });
+  const existingByEmail = await prisma.user.findUnique({ where: { email: normalizedEmail } });
   if (existingByEmail) {
-    existingByEmail.authProvider = provider;
-    existingByEmail.providerId = providerId;
-    existingByEmail.name = existingByEmail.name || name;
-    existingByEmail.avatarUrl = existingByEmail.avatarUrl || avatarUrl;
-    await existingByEmail.save();
-    return existingByEmail;
+    return prisma.user.update({
+      where: { id: existingByEmail.id },
+      data: {
+        authProvider: provider,
+        providerId,
+        name: existingByEmail.name || name?.trim(),
+        avatarUrl: existingByEmail.avatarUrl || avatarUrl,
+      },
+    });
   }
 
-  return User.create({
+  return prisma.user.create({ data: {
     email: normalizedEmail,
-    name,
+    name: name?.trim(),
     avatarUrl,
     authProvider: provider,
     providerId,
-  });
+  } });
 };
 
 if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {

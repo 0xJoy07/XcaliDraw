@@ -6,13 +6,13 @@ A hand-drawn collaborative canvas tool for capturing ideas.
 
 ## Tech Stack
 - **Frontend**: React, Vite, Tailwind CSS, Zustand, RoughJS
-- **Backend**: Bun, Express, MongoDB (Mongoose)
+- **Backend**: Bun, Express, Neon PostgreSQL (Prisma)
 - **Authentication**: JWT (in-memory access tokens + HTTP-only refresh cookies), Passport.js (Google/GitHub OAuth)
 - **Emails**: Nodemailer for transactional emails
 
 ## Features
 - **Canvas Drawing**: Infinite panning/zooming canvas with freedraw, rectangle, ellipse, diamond, and eraser tools.
-- **Autosave Pipeline**: Instant synchronous writes to localStorage paired with debounced background sync to MongoDB.
+- **Autosave Pipeline**: Instant synchronous writes to localStorage paired with debounced background sync to PostgreSQL.
 - **Sharing & Access Control**: Generate shareable links with granular role-based access (Owner, Editor, Viewer).
 - **Authentication**: Secure email/password login and OAuth integrations.
 - **Password Recovery**: Self-serve password reset flow via transactional email.
@@ -24,7 +24,8 @@ A hand-drawn collaborative canvas tool for capturing ideas.
 ### Prerequisites
 - [Bun](https://bun.sh/) (v1.x)
 - [Node.js](https://nodejs.org/) (v20+)
-- [MongoDB](https://www.mongodb.com/) (Local instance or Atlas cluster)
+- [Neon PostgreSQL](https://neon.tech/) database
+- MongoDB access only for the one-time legacy data export
 
 ### Backend Setup (Server)
 1. Navigate to the server directory:
@@ -39,7 +40,12 @@ A hand-drawn collaborative canvas tool for capturing ideas.
    ```bash
    cp .env.example .env
    ```
-   *Note: You will need to provision a MongoDB URI, set up OAuth applications in the Google Cloud Console and GitHub Developer Settings, and generate a Gmail App Password for Nodemailer.*
+   *Set `DATABASE_URL` (pooled) and `DIRECT_URL` (direct) for Neon. Preserve all existing JWT, OAuth, and Gmail OAuth2 credentials. Follow [the database migration guide](server/DATABASE_MIGRATION.md) before starting against existing data.*
+
+   ```bash
+   bun run db:generate
+   bun run db:deploy
+   ```
 4. Start the development server:
    ```bash
    bun run dev
@@ -80,7 +86,7 @@ To test the application on mobile devices on your local network:
 
 ## Known Limitations
 - No live multi-cursor collaboration (multiplayer) is currently implemented.
-- The project lacks an automated test suite.
+- Database migration tests are available with `npm test`; live PostgreSQL regression tests require a separate `TEST_DATABASE_URL`.
 
 ## License
 MIT License

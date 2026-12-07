@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
-import { BlacklistedToken } from '../models/BlacklistedToken.js';
+import { prisma } from '../lib/prisma.js';
 
 export const requireAuth = async (req, res, next) => {
   const header = req.get('authorization');
@@ -12,7 +12,15 @@ export const requireAuth = async (req, res, next) => {
   }
 
   const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
-  const isBlacklisted = await BlacklistedToken.exists({ tokenHash });
+  let isBlacklisted;
+  try {
+    isBlacklisted = await prisma.blacklistedToken.findFirst({
+      where: { tokenHash, createdAt: { gt: new Date(Date.now() - 900000) } },
+      select: { id: true },
+    });
+  } catch (error) {
+    return next(error);
+  }
   
   if (isBlacklisted) {
     res.status(401).json({ message: 'Token has been revoked' });
@@ -37,7 +45,15 @@ export const optionalAuth = async (req, res, next) => {
   }
 
   const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
-  const isBlacklisted = await BlacklistedToken.exists({ tokenHash });
+  let isBlacklisted;
+  try {
+    isBlacklisted = await prisma.blacklistedToken.findFirst({
+      where: { tokenHash, createdAt: { gt: new Date(Date.now() - 900000) } },
+      select: { id: true },
+    });
+  } catch (error) {
+    return next(error);
+  }
 
   if (isBlacklisted) {
     return next();

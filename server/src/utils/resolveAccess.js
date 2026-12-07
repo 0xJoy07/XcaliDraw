@@ -1,4 +1,4 @@
-import { CanvasCollaborator } from '../models/CanvasCollaborator.js';
+import { prisma } from '../lib/prisma.js';
 
 /**
  * Resolves the access role for a user on a given canvas.
@@ -21,7 +21,7 @@ export const resolveAccess = async ({ canvas, userId }) => {
 
   // 2. Collaborator check
   if (userId) {
-    const collabo = await CanvasCollaborator.findOne({ canvasId: canvas._id, userId });
+    const collabo = await prisma.canvasCollaborator.findUnique({ where: { canvasId_userId: { canvasId: canvas.id, userId } } });
     if (collabo) {
       return collabo.role;
     }

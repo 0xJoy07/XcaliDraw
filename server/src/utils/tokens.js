@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
-import { RefreshToken } from '../models/RefreshToken.js';
+import { prisma } from '../lib/prisma.js';
 
 import { requireEnv } from './env.js';
 
@@ -33,13 +33,13 @@ const decodeRefreshTokenExpiration = (token) => {
 export const persistRefreshToken = async (userId, token) => {
   const tokenHash = hashRefreshToken(token);
   try {
-    await RefreshToken.create({
+    await prisma.refreshToken.create({ data: {
       user: userId,
       tokenHash,
       expiresAt: decodeRefreshTokenExpiration(token),
-    });
+    } });
   } catch (error) {
-    if (error.code === 11000) {
+    if (error.code === 'P2002') {
       return tokenHash;
     }
     throw error;

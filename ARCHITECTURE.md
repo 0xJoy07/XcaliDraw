@@ -2,15 +2,9 @@
 
 ## High-Level Overview
 
-Xcalidraw follows a decoupled client-server architecture utilizing a React SPA frontend and an Express/Bun backend connected to MongoDB. 
+Xcalidraw follows a decoupled client-server architecture utilizing a React SPA frontend and an Express/Bun backend connected to Neon PostgreSQL through Prisma.
 
-```text
-+----------------+      Vercel Proxy Rewrite     +-----------------+      +---------+
-|                |      (/api/* -> Backend)      |                 |      |         |
-| Client (React) | <===========================> | Server (Express)| <==> | MongoDB |
-|                |       (First-party context)   |                 |      |         |
-+----------------+                               +-----------------+      +---------+
-```
+The client sends API requests through the frontend proxy to Express. Express uses Prisma and a pooled PostgreSQL connection to store data in Neon.
 
 A critical architectural decision is the use of a proxy rewrite pattern (configured in `client/vercel.json` for production, and Vite's proxy for local development). Browsers like Brave and Safari enforce strict Intelligent Tracking Prevention (ITP) that aggressively blocks cross-site cookies. By proxying all `/api/*` traffic through the frontend domain, the API appears as a first-party origin. This ensures that secure, `httpOnly` refresh cookies are reliably attached to requests without being blocked by privacy shields.
 
@@ -28,13 +22,14 @@ Authentication employs a robust dual-token pattern:
 - **Canvas**: Represents a single drawing board. It contains the visual `elements` array, the `appState` configuration, and sharing settings (`isPublic`, `publicRole`, `shareToken`).
 - **CanvasCollaborator**: An associative entity linking a `User` to a specific `Canvas` at a specific permission level (`viewer` or `editor`).
 - **RefreshToken**: Tracks active refresh sessions. Stores a hash of the token, expiration times, and revocation timestamps to allow detection of token reuse and hijacking.
+- **BlacklistedToken**: Stores revoked access-token hashes and their creation times.
 - **PasswordResetToken**: A short-lived, single-use token utilized during the self-serve password recovery flow.
 
 ## Canvas Save Pipeline
 
 Saving canvas state prioritizes perceived performance and offline resilience:
 1. **Synchronous Local Write**: Every stroke immediately triggers a synchronous write to `localStorage`. This guarantees zero data loss in the event of an unexpected tab closure or network drop.
-2. **Debounced Remote Sync**: A background process (`useCanvasAutosave`) debounces state changes and flushes them to MongoDB over the network. Because the network request happens asynchronously in the background, it never blocks the main thread or interrupts the user's drawing experience.
+2. **Debounced Remote Sync**: A background process (`useCanvasAutosave`) debounces state changes and flushes them to PostgreSQL through Prisma over the network. Because the network request happens asynchronously in the background, it never blocks the main thread or interrupts the user's drawing experience.
 
 ## Sharing & Access Model
 
@@ -55,7 +50,11 @@ The repository is organized into two distinct workspaces:
 
 **`server/src/`**
 - `routes/`: Express route handlers grouped by domain (auth, canvases).
-- `models/`: Mongoose schemas defining the data model layer.
+- `lib/prisma.js`: Shared Prisma client using the PostgreSQL driver adapter.
+- `config/db.js`: Connection startup and expired-token cleanup.
+
+**`server/prisma/`** contains the PostgreSQL schema and versioned SQL migrations.
+**`server/scripts/`** contains the read-only MongoDB export and verified PostgreSQL import.
 - `middleware/`: Express middlewares for route protection, rate limiting, and request validation.
 - `utils/`: Shared backend helpers (token generation, access resolution).
 - `emails/`: Nodemailer templates for transactional emails.
